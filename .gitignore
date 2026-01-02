@@ -4,3 +4,5 @@ features/*
 logs/*
 results/*
 models/*
+__pycache__/
+*.py[cod]
