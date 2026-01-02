@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from retriever import VectorRetriever, load_query_features
 from vlm_inference import create_vlm
-from evaluation import Evaluator, find_ground_truth_index
+from evaluation import Evaluator
 
 
 def load_config(config_path: str) -> dict:
@@ -43,9 +43,17 @@ def load_config(config_path: str) -> dict:
     return replace_env_vars(config)
 
 
-def run_vpr_evaluation(config_path: str, vlm_type: str, num_samples: int = None,
-                       output_dir: str = None, skip_retrieval: bool = False,
-                       database_sample_size: int = None, api_keys_path: str = None):
+def run_vpr_evaluation(
+    config_path: str,
+    vlm_type: str,
+    num_samples: int = None,
+    output_dir: str = None,
+    skip_retrieval: bool = False,
+    database_sample_size: int = None,
+    api_keys_path: str = None,
+    visualize: bool = False,
+    vis_dir: str = None,
+):
     """
     运行VPR评估
 
@@ -77,6 +85,8 @@ def run_vpr_evaluation(config_path: str, vlm_type: str, num_samples: int = None,
     else:
         output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     # 检查特征文件是否存在
     if not (features_dir / "query_features.npy").exists():
@@ -117,6 +127,7 @@ def run_vpr_evaluation(config_path: str, vlm_type: str, num_samples: int = None,
         print("Loading pre-computed candidates...")
         with open(candidates_file, 'rb') as f:
             all_candidates = pickle.load(f)
+        distances = None
     else:
         # 构建检索器
         print("Building retrieval index...")
@@ -137,7 +148,28 @@ def run_vpr_evaluation(config_path: str, vlm_type: str, num_samples: int = None,
     vlm = create_vlm(vlm_type, config)
 
     # 创建评估器
-    evaluator = Evaluator(threshold_meters=25.0)
+    threshold_meters = float(config.get("evaluation", {}).get("threshold_meters", 25.0))
+    metric_specs = config.get("evaluation", {}).get("metrics", ["recall@1", "recall@5", "recall@10"])
+    k_values = []
+    for m in metric_specs:
+        if isinstance(m, str) and m.startswith("recall@"):
+            try:
+                k_values.append(int(m.split("@", 1)[1]))
+            except ValueError:
+                pass
+    evaluator = Evaluator(threshold_meters=threshold_meters, k_values=k_values or None)
+
+    # 可视化输出目录（HTML）
+    vis_output_dir = None
+    per_query_vis = []
+    if visualize:
+        from visualization import write_query_html, write_index_html
+
+        if vis_dir is not None:
+            vis_output_dir = Path(vis_dir)
+        else:
+            vis_output_dir = output_dir / f"vis_{vlm_type}_{timestamp}"
+        vis_output_dir.mkdir(parents=True, exist_ok=True)
 
     # 运行评估
     print(f"\nRunning VLM evaluation with {vlm_type}...")
@@ -146,36 +178,65 @@ def run_vpr_evaluation(config_path: str, vlm_type: str, num_samples: int = None,
     for i, (query_path, candidates) in enumerate(tqdm(zip(query_paths, all_candidates),
                                                        total=len(query_paths),
                                                        desc="Evaluating")):
+        prediction = 0
+        error = None
         try:
-            # VLM选择
             prediction = vlm.select_best_match(query_path, candidates)
-
-            # 添加结果
-            evaluator.add_result(query_path, candidates, prediction)
-
-            results.append({
-                'query_idx': i,
-                'query_path': query_path,
-                'prediction': prediction,
-                'predicted_path': candidates[prediction] if prediction < len(candidates) else None,
-            })
-
         except Exception as e:
+            error = str(e)
             print(f"\nError processing query {i}: {e}")
-            # 默认选择第一个
-            evaluator.add_result(query_path, candidates, 0)
-            results.append({
-                'query_idx': i,
-                'query_path': query_path,
-                'prediction': 0,
-                'error': str(e),
-            })
+
+        retrieval_scores = distances[i].tolist() if distances is not None else None
+        eval_result = evaluator.add_result(
+            query_path=query_path,
+            candidate_paths=candidates,
+            vlm_prediction=prediction,
+            retrieval_scores=retrieval_scores,
+        )
+
+        is_correct = prediction in set(eval_result.get("positive_indices", []))
+        results.append(
+            {
+                "query_idx": i,
+                "query_path": query_path,
+                "prediction": prediction,
+                "predicted_path": eval_result.get("predicted_path"),
+                "predicted_distance_m": eval_result.get("predicted_distance_m"),
+                "positive_indices": eval_result.get("positive_indices", []),
+                "num_positives_in_topk": len(eval_result.get("positive_indices", [])),
+                "is_correct": is_correct,
+                "retrieval_scores": retrieval_scores,
+                **({"error": error} if error else {}),
+            }
+        )
+
+        if visualize and vis_output_dir is not None:
+            vis_path = write_query_html(
+                output_dir=vis_output_dir,
+                query_idx=i,
+                query_path=query_path,
+                candidate_paths=candidates,
+                retrieval_scores=retrieval_scores,
+                prediction=prediction,
+                positive_matches=eval_result.get("positive_matches", []),
+                threshold_meters=threshold_meters,
+                error=error,
+            )
+            per_query_vis.append(
+                {
+                    "query_idx": i,
+                    "query_path": query_path,
+                    "vis_path": str(vis_path),
+                    "prediction": prediction,
+                    "is_correct": is_correct,
+                    "num_positives_in_topk": len(eval_result.get("positive_indices", [])),
+                }
+            )
 
     # 计算并打印指标
     evaluator.print_summary()
 
     # 保存结果
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     results_file = output_dir / f"results_{vlm_type}_{timestamp}.json"
 
     metrics = evaluator.compute_metrics()
@@ -193,6 +254,16 @@ def run_vpr_evaluation(config_path: str, vlm_type: str, num_samples: int = None,
         json.dump(output_data, f, indent=2)
 
     print(f"\nResults saved to: {results_file}")
+
+    if visualize and vis_output_dir is not None:
+        from visualization import write_index_html
+
+        index_path = write_index_html(
+            output_dir=vis_output_dir,
+            run_title=f"VPR Visualization ({vlm_type}, top_k={top_k})",
+            items=per_query_vis,
+        )
+        print(f"Visualization index saved to: {index_path}")
 
     return metrics
 
@@ -213,6 +284,10 @@ def main():
                         help="Use sampled database features (e.g., 50000)")
     parser.add_argument("--api_keys", default="/data/mdl/baseline/configs/api_keys.yaml",
                         help="Path to API keys config file")
+    parser.add_argument("--visualize", action="store_true",
+                        help="Generate per-query HTML visualization (query + top-k + VLM choice)")
+    parser.add_argument("--vis_dir", default=None,
+                        help="Optional directory to save visualization HTML (default: output_dir/vis_...)")
 
     args = parser.parse_args()
 
@@ -224,6 +299,8 @@ def main():
         skip_retrieval=args.skip_retrieval,
         database_sample_size=args.database_sample_size,
         api_keys_path=args.api_keys,
+        visualize=args.visualize,
+        vis_dir=args.vis_dir,
     )
 
 

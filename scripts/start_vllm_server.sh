@@ -5,8 +5,8 @@
 export CUDA_VISIBLE_DEVICES=3
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 
-# Model path (will download from modelscope if not exists)
-MODEL_PATH="Qwen/Qwen3-VL-30B-A3B-Thinking-FP8"
+# Local model path (avoid network downloads)
+MODEL_PATH="/data/mdl/baseline/models/Qwen3-VL-30B-A3B-Thinking-FP8"
 
 # Server port
 PORT=8100
@@ -21,7 +21,7 @@ python -m vllm.entrypoints.openai.api_server \
     --model $MODEL_PATH \
     --port $PORT \
     --trust-remote-code \
-    --max-model-len 8192 \
+    --max-model-len 32768 \
     --gpu-memory-utilization 0.9 \
     --enable-reasoning \
     --reasoning-parser deepseek_r1 \

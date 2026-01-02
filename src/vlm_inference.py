@@ -185,11 +185,11 @@ Do not explain, just output the number."""
         # 解析响应
         answer = outputs[0].outputs[0].text.strip()
 
-        # 提取数字
-        numbers = re.findall(r'\d+', answer)
-        if numbers:
-            idx = int(numbers[0]) - 1  # 转换为0-based索引
-            return max(0, min(idx, len(candidate_image_paths) - 1))
+        # 提取数字（避免把年份等无关数字当成答案）
+        numbers = [int(n) for n in re.findall(r"\d+", answer)]
+        for n in numbers:
+            if 1 <= n <= len(candidate_image_paths):
+                return n - 1  # 转换为0-based索引
         return 0  # 默认返回第一个
 
 
@@ -262,12 +262,11 @@ Do not explain, just output the number."""
 
         # 解析响应
         answer = result["choices"][0]["message"]["content"].strip()
-        # 提取数字
-        numbers = re.findall(r'\d+', answer)
-        if numbers:
-            idx = int(numbers[0]) - 1  # 转换为0-based索引
-            return max(0, min(idx, len(candidate_image_paths) - 1))
-        return 0  # 默认返回第一个
+        numbers = [int(n) for n in re.findall(r"\d+", answer)]
+        for n in numbers:
+            if 1 <= n <= len(candidate_image_paths):
+                return n - 1
+        return 0
 
 
 class OpenAIVLM(VLMBase):
@@ -356,11 +355,10 @@ Do not explain, just output the number."""
         result = response.json()
 
         answer = result["choices"][0]["message"]["content"].strip()
-        import re
-        numbers = re.findall(r'\d+', answer)
-        if numbers:
-            idx = int(numbers[0]) - 1
-            return max(0, min(idx, len(candidate_image_paths) - 1))
+        numbers = [int(n) for n in re.findall(r"\d+", answer)]
+        for n in numbers:
+            if 1 <= n <= len(candidate_image_paths):
+                return n - 1
         return 0
 
 
@@ -446,11 +444,10 @@ Do not explain, just output the number."""
         result = response.json()
 
         answer = result["candidates"][0]["content"]["parts"][0]["text"].strip()
-        import re
-        numbers = re.findall(r'\d+', answer)
-        if numbers:
-            idx = int(numbers[0]) - 1
-            return max(0, min(idx, len(candidate_image_paths) - 1))
+        numbers = [int(n) for n in re.findall(r"\d+", answer)]
+        for n in numbers:
+            if 1 <= n <= len(candidate_image_paths):
+                return n - 1
         return 0
 
 

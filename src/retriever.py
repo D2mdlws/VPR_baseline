@@ -40,19 +40,27 @@ class VectorRetriever:
         dimension = self.database_features.shape[1]
         print(f"Building FAISS index with dimension {dimension}...")
 
-        # Use IVF index for large datasets
-        nlist = min(4096, len(self.database_paths) // 100)  # number of clusters
-        quantizer = faiss.IndexFlatIP(dimension)
-        self.index = faiss.IndexIVFFlat(quantizer, dimension, nlist, faiss.METRIC_INNER_PRODUCT)
+        num_vectors = len(self.database_paths)
+        if num_vectors == 0:
+            raise ValueError(f"Empty database paths loaded from {paths_file}")
 
-        # Train and add vectors
-        print("Training index...")
-        self.index.train(self.database_features)
-        print("Adding vectors...")
-        self.index.add(self.database_features)
+        # Use IVF index for large datasets; fall back to FlatIP for small samples.
+        if num_vectors < 10_000:
+            self.index = faiss.IndexFlatIP(dimension)
+            self.index.add(self.database_features)
+        else:
+            nlist = min(4096, max(1, num_vectors // 100))  # number of clusters
+            quantizer = faiss.IndexFlatIP(dimension)
+            self.index = faiss.IndexIVFFlat(quantizer, dimension, nlist, faiss.METRIC_INNER_PRODUCT)
 
-        # Set search parameters
-        self.index.nprobe = min(128, nlist)  # number of clusters to search
+            # Train and add vectors
+            print("Training index...")
+            self.index.train(self.database_features)
+            print("Adding vectors...")
+            self.index.add(self.database_features)
+
+            # Set search parameters
+            self.index.nprobe = min(128, nlist)  # number of clusters to search
 
         print(f"Index built with {self.index.ntotal} vectors")
 
@@ -69,13 +77,23 @@ class VectorRetriever:
             indices: (n_queries, top_k) 数据库索引
             paths: list of list of paths
         """
+        if self.index is None:
+            raise RuntimeError("FAISS index is not built. Call build_index() first.")
+
+        top_k = int(top_k)
+        if top_k <= 0:
+            raise ValueError(f"top_k must be positive, got {top_k}")
+
+        # Avoid FAISS returning -1 indices when top_k > ntotal (common in small/sampled DB).
+        top_k = min(top_k, int(self.index.ntotal))
+
         query_features = query_features.astype('float32')
         distances, indices = self.index.search(query_features, top_k)
 
         # Convert indices to paths
         paths = []
         for idx_row in indices:
-            row_paths = [self.database_paths[i] for i in idx_row]
+            row_paths = [self.database_paths[int(i)] for i in idx_row]
             paths.append(row_paths)
 
         return distances, indices, paths

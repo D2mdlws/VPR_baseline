@@ -54,6 +54,7 @@ proxy:
 
 # Evaluation settings
 evaluation:
+  threshold_meters: 25.0  # Positive if UTM distance <= threshold (meters)
   metrics:
     - recall@1
     - recall@5

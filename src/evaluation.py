@@ -3,10 +3,9 @@ VPR Baseline: Ground Truth and Evaluation Utils
 基于UTM坐标计算图像位置距离
 """
 
-import re
 import math
 from pathlib import Path
-from typing import Tuple, Optional
+from typing import Tuple, Optional, List, Dict, Any
 
 
 def parse_image_filename(filename: str) -> dict:
@@ -88,6 +87,38 @@ def is_correct_match(query_path: str, candidate_path: str, threshold_meters: flo
     return distance <= threshold_meters
 
 
+def find_positive_matches(
+    query_path: str,
+    candidate_paths: List[str],
+    threshold_meters: float = 25.0,
+) -> List[Dict[str, Any]]:
+    """
+    在候选列表中找到所有正确匹配（正样本）。
+
+    注意：SF-XL 中同一 query 往往会有多个 database 图像满足阈值范围，
+    因此 ground truth 更合理的形式是一个集合（positive set），而不是单一索引。
+    """
+    query_loc = get_image_location(query_path)
+    if query_loc is None:
+        return []
+
+    matches: List[Dict[str, Any]] = []
+    for i, cand_path in enumerate(candidate_paths):
+        cand_loc = get_image_location(cand_path)
+        if cand_loc is None:
+            continue
+        distance_m = calculate_utm_distance(query_loc, cand_loc)
+        if distance_m <= threshold_meters:
+            matches.append(
+                {
+                    "index": i,
+                    "path": cand_path,
+                    "distance_m": float(distance_m),
+                }
+            )
+    return matches
+
+
 def find_ground_truth_index(query_path: str, candidate_paths: list, threshold_meters: float = 25.0) -> int:
     """
     在候选列表中找到正确匹配的索引
@@ -95,10 +126,10 @@ def find_ground_truth_index(query_path: str, candidate_paths: list, threshold_me
     Returns:
         正确匹配的索引，如果没有找到返回-1
     """
-    for i, cand_path in enumerate(candidate_paths):
-        if is_correct_match(query_path, cand_path, threshold_meters):
-            return i
-    return -1
+    matches = find_positive_matches(query_path, candidate_paths, threshold_meters)
+    if not matches:
+        return -1
+    return matches[0]["index"]
 
 
 def calculate_recall_at_k(predictions: list, ground_truths: list, k: int) -> float:
@@ -135,12 +166,13 @@ def calculate_recall_at_k(predictions: list, ground_truths: list, k: int) -> flo
 class Evaluator:
     """VPR评估器"""
 
-    def __init__(self, threshold_meters: float = 25.0):
+    def __init__(self, threshold_meters: float = 25.0, k_values: Optional[List[int]] = None):
         self.threshold_meters = threshold_meters
+        self.k_values = sorted(set(k_values or [1, 5, 10]))
         self.results = []
 
     def add_result(self, query_path: str, candidate_paths: list,
-                   vlm_prediction: int, retrieval_order: list = None):
+                   vlm_prediction: int, retrieval_scores: Optional[List[float]] = None):
         """
         添加一个评估结果
 
@@ -148,17 +180,33 @@ class Evaluator:
             query_path: 查询图像路径
             candidate_paths: 候选图像路径列表
             vlm_prediction: VLM预测的索引
-            retrieval_order: 检索返回的原始顺序（用于计算Recall@K）
+            retrieval_scores: 检索相似度分数（可选，和candidate_paths对齐）
         """
-        gt_idx = find_ground_truth_index(query_path, candidate_paths, self.threshold_meters)
+        positive_matches = find_positive_matches(query_path, candidate_paths, self.threshold_meters)
+        positive_indices = [m["index"] for m in positive_matches]
 
-        self.results.append({
-            'query_path': query_path,
-            'candidate_paths': candidate_paths,
-            'vlm_prediction': vlm_prediction,
-            'ground_truth_idx': gt_idx,
-            'retrieval_order': retrieval_order or list(range(len(candidate_paths))),
-        })
+        query_loc = get_image_location(query_path)
+        predicted_path = (
+            candidate_paths[vlm_prediction] if 0 <= vlm_prediction < len(candidate_paths) else None
+        )
+        predicted_distance_m = None
+        if query_loc is not None and predicted_path is not None:
+            pred_loc = get_image_location(predicted_path)
+            if pred_loc is not None:
+                predicted_distance_m = float(calculate_utm_distance(query_loc, pred_loc))
+
+        result = {
+            "query_path": query_path,
+            "candidate_paths": candidate_paths,
+            "retrieval_scores": retrieval_scores,
+            "vlm_prediction": int(vlm_prediction),
+            "predicted_path": predicted_path,
+            "predicted_distance_m": predicted_distance_m,
+            "positive_indices": positive_indices,
+            "positive_matches": positive_matches,
+        }
+        self.results.append(result)
+        return result
 
     def compute_metrics(self) -> dict:
         """计算所有评估指标"""
@@ -166,25 +214,44 @@ class Evaluator:
         if total == 0:
             return {}
 
-        # VLM Recall@1 (VLM选择的是否正确)
-        vlm_correct = sum(1 for r in self.results
-                         if r['ground_truth_idx'] != -1
-                         and r['vlm_prediction'] == r['ground_truth_idx'])
+        evaluable = [r for r in self.results if get_image_location(r["query_path"]) is not None]
+        evaluable_queries = len(evaluable)
+        if evaluable_queries == 0:
+            return {"total_queries": total, "evaluable_queries": 0}
 
-        valid_queries = sum(1 for r in self.results if r['ground_truth_idx'] != -1)
+        # Stage-1: retrieval Recall@K (top-k中是否存在任意正样本)
+        retrieval_recalls: Dict[str, float] = {}
+        for k in self.k_values:
+            correct = 0
+            for r in evaluable:
+                positives = r.get("positive_indices", [])
+                if any(i < min(k, len(r["candidate_paths"])) for i in positives):
+                    correct += 1
+            retrieval_recalls[f"retrieval_recall@{k}"] = correct / evaluable_queries
 
-        # Retrieval Recall@K (检索返回的top-k中是否包含正确答案)
-        retrieval_recalls = {}
-        for k in [1, 5, 10]:
-            correct = sum(1 for r in self.results
-                         if r['ground_truth_idx'] != -1
-                         and r['ground_truth_idx'] < k)
-            retrieval_recalls[f'retrieval_recall@{k}'] = correct / valid_queries if valid_queries > 0 else 0.0
+        # Stage-2: VLM accuracy among retrieval-success queries
+        retrieval_success = [r for r in evaluable if len(r.get("positive_indices", [])) > 0]
+        retrieval_success_queries = len(retrieval_success)
+
+        vlm_correct_conditional = sum(
+            1
+            for r in retrieval_success
+            if r["vlm_prediction"] in set(r.get("positive_indices", []))
+        )
+        vlm_correct_overall = sum(
+            1
+            for r in evaluable
+            if r["vlm_prediction"] in set(r.get("positive_indices", []))
+        )
 
         return {
-            'total_queries': total,
-            'valid_queries': valid_queries,
-            'vlm_recall@1': vlm_correct / valid_queries if valid_queries > 0 else 0.0,
+            "total_queries": total,
+            "evaluable_queries": evaluable_queries,
+            "queries_with_positive_in_topk": retrieval_success_queries,
+            "vlm_accuracy@1_given_retrieval": (
+                vlm_correct_conditional / retrieval_success_queries if retrieval_success_queries > 0 else 0.0
+            ),
+            "pipeline_recall@1": vlm_correct_overall / evaluable_queries,
             **retrieval_recalls,
         }
 
