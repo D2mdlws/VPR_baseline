@@ -1,8 +1,12 @@
 .claude/
 dataset/*
 features/*
+!features/.gitkeep
 logs/*
+!logs/.gitkeep
 results/*
+!results/.gitkeep
 models/*
+!models/.gitkeep
 __pycache__/
 *.py[cod]
