@@ -1,0 +1,61 @@
+# VPR Baseline Configuration
+
+# Dataset settings
+dataset:
+  database_path: /data/mdl/baseline/dataset/database
+  queries_path: /data/mdl/baseline/dataset/queries_night
+  database_paths_file: /data/mdl/baseline/dataset/database/database_images_paths.txt
+
+# Feature extraction settings
+feature_extraction:
+  model: clip  # clip, dinov2
+  clip_model: ViT-L-14  # OpenCLIP model variant
+  clip_pretrained: openai  # pretrained weights
+  batch_size: 64
+  device: cuda:3
+  features_dir: /data/mdl/baseline/features
+
+# Retrieval settings
+retrieval:
+  top_k: 10  # Number of candidates to retrieve for VLM
+
+# VLM settings
+vlm:
+  # Local model (Qwen3-VL)
+  local:
+    enabled: true
+    model_path: /data/mdl/baseline/models/Qwen3-VL-30B-A3B-Thinking-FP8
+    device: cuda:3
+    vllm_port: 8100
+    max_tokens: 512
+    temperature: 0.0
+    gpu_memory_utilization: 0.90
+    max_model_len: 32768  # Reduced for GPU memory constraints
+
+  # OpenAI/ChatGPT
+  openai:
+    enabled: true
+    model: gpt-4o
+    api_key: ${OPENAI_API_KEY}  # From environment or set below
+    base_url: https://api.openai.com/v1
+    rate_limit: 10  # requests per minute
+
+  # Google Gemini
+  gemini:
+    enabled: true
+    model: gemini-2.0-flash-exp
+    api_key: ${GEMINI_API_KEY}  # From environment or set below
+    rate_limit: 10  # requests per minute
+
+# Proxy settings (for API calls)
+proxy:
+  http: http://127.0.0.1:57902
+  https: http://127.0.0.1:57902
+
+# Evaluation settings
+evaluation:
+  metrics:
+    - recall@1
+    - recall@5
+    - recall@10
+  output_dir: /data/mdl/baseline/results

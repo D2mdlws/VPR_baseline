@@ -1,0 +1,8 @@
+# API Keys Configuration
+# Please fill in your API keys below
+
+openai:
+  api_key: ""  # Your OpenAI API key
+
+gemini:
+  api_key: ""  # Your Google Gemini API key

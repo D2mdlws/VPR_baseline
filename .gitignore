@@ -1,0 +1,6 @@
+.claude/
+dataset/*
+features/*
+logs/*
+results/*
+models/*
