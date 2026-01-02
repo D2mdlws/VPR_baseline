@@ -69,16 +69,20 @@ def main() -> None:
     if not results:
         raise ValueError(f"No 'results' field found (or it's empty): {results_json}")
 
-    top_k = data.get("config", {}).get("top_k", None)
+    config = data.get("config", {}) or {}
+    top_k = config.get("top_k", None)
     if args.candidates_pkl:
         candidates_pkl = Path(args.candidates_pkl)
     else:
-        if top_k is None:
+        if config.get("candidates_file"):
+            candidates_pkl = Path(config["candidates_file"])
+        elif top_k is None:
             raise ValueError(
                 "Cannot infer candidates file: results JSON has no config.top_k, "
                 "please pass --candidates_pkl explicitly."
             )
-        candidates_pkl = _infer_candidates_path(results_json, int(top_k))
+        else:
+            candidates_pkl = _infer_candidates_path(results_json, int(top_k))
 
     with open(candidates_pkl, "rb") as f:
         all_candidates = pickle.load(f)

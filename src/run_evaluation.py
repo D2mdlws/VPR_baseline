@@ -8,6 +8,7 @@ import sys
 import yaml
 import json
 import argparse
+import csv
 from pathlib import Path
 from datetime import datetime
 from tqdm import tqdm
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from retriever import VectorRetriever, load_query_features
 from vlm_inference import create_vlm
 from evaluation import Evaluator
+from logging_utils import setup_stdout_logging
 
 
 def load_config(config_path: str) -> dict:
@@ -87,6 +89,9 @@ def run_vpr_evaluation(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_dir = Path(__file__).resolve().parents[1] / "logs"
+    run_log = setup_stdout_logging(log_dir=log_dir, run_name=f"run_evaluation_{vlm_type}", timestamp=timestamp)
+    print(f"Logging to: {run_log.path}")
 
     # 检查特征文件是否存在
     if not (features_dir / "query_features.npy").exists():
@@ -121,7 +126,16 @@ def run_vpr_evaluation(
     print(f"Total queries to evaluate: {len(query_paths)}")
 
     # 检索或加载候选
-    candidates_file = output_dir / f"candidates_top{top_k}.pkl"
+    db_tag = f"sampled_{database_sample_size}" if database_sample_size else "full"
+    candidates_file = output_dir / f"candidates_top{top_k}_{db_tag}.pkl"
+    legacy_candidates_file = output_dir / f"candidates_top{top_k}.pkl"
+
+    if skip_retrieval and db_tag == "full" and not candidates_file.exists() and legacy_candidates_file.exists():
+        print(
+            f"Warning: using legacy candidates cache {legacy_candidates_file} "
+            f"(consider regenerating cache for db_tag={db_tag})."
+        )
+        candidates_file = legacy_candidates_file
 
     if skip_retrieval and candidates_file.exists():
         print("Loading pre-computed candidates...")
@@ -245,6 +259,10 @@ def run_vpr_evaluation(
             'vlm_type': vlm_type,
             'top_k': top_k,
             'num_queries': len(query_paths),
+            'threshold_meters': threshold_meters,
+            'database_sample_size': database_sample_size,
+            'skip_retrieval': bool(skip_retrieval),
+            'candidates_file': str(candidates_file),
         },
         'metrics': metrics,
         'results': results,
@@ -255,15 +273,67 @@ def run_vpr_evaluation(
 
     print(f"\nResults saved to: {results_file}")
 
+    vis_index_path = None
     if visualize and vis_output_dir is not None:
         from visualization import write_index_html
 
-        index_path = write_index_html(
+        vis_index_path = write_index_html(
             output_dir=vis_output_dir,
             run_title=f"VPR Visualization ({vlm_type}, top_k={top_k})",
             items=per_query_vis,
         )
-        print(f"Visualization index saved to: {index_path}")
+        print(f"Visualization index saved to: {vis_index_path}")
+
+    # 固定输出汇总 CSV（每次运行追加一行）
+    summary_csv = output_dir / "summary.csv"
+    summary_fields = [
+        "timestamp",
+        "vlm_type",
+        "top_k",
+        "num_queries",
+        "threshold_meters",
+        "database_sample_size",
+        "skip_retrieval",
+        "evaluable_queries",
+        "queries_with_positive_in_topk",
+        "retrieval_recall@1",
+        "retrieval_recall@5",
+        "retrieval_recall@10",
+        "vlm_accuracy@1_given_retrieval",
+        "pipeline_recall@1",
+        "results_json",
+        "candidates_pkl",
+        "vis_index",
+    ]
+
+    summary_row = {
+        "timestamp": timestamp,
+        "vlm_type": vlm_type,
+        "top_k": top_k,
+        "num_queries": len(query_paths),
+        "threshold_meters": threshold_meters,
+        "database_sample_size": database_sample_size,
+        "skip_retrieval": bool(skip_retrieval),
+        "evaluable_queries": metrics.get("evaluable_queries", ""),
+        "queries_with_positive_in_topk": metrics.get("queries_with_positive_in_topk", ""),
+        "retrieval_recall@1": metrics.get("retrieval_recall@1", ""),
+        "retrieval_recall@5": metrics.get("retrieval_recall@5", ""),
+        "retrieval_recall@10": metrics.get("retrieval_recall@10", ""),
+        "vlm_accuracy@1_given_retrieval": metrics.get("vlm_accuracy@1_given_retrieval", ""),
+        "pipeline_recall@1": metrics.get("pipeline_recall@1", ""),
+        "results_json": str(results_file),
+        "candidates_pkl": str(candidates_file),
+        "vis_index": str(vis_index_path) if vis_index_path is not None else "",
+    }
+
+    write_header = not summary_csv.exists()
+    with open(summary_csv, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=summary_fields)
+        if write_header:
+            writer.writeheader()
+        writer.writerow({k: summary_row.get(k, "") for k in summary_fields})
+
+    print(f"Summary CSV updated: {summary_csv}")
 
     return metrics
 

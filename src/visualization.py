@@ -5,13 +5,52 @@ VPR Baseline: Visualization Helpers
 
 from __future__ import annotations
 
+import hashlib
 import html
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from PIL import Image
 
-def _file_uri(path: str) -> str:
-    return Path(path).resolve().as_uri()
+def _hash_path(path: str) -> str:
+    return hashlib.md5(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def _ensure_thumbnail(
+    output_dir: Path,
+    image_path: str,
+    *,
+    asset_dir_name: str = "_assets",
+    max_size: int = 512,
+    quality: int = 85,
+) -> str:
+    """
+    Create a downscaled JPEG thumbnail inside output_dir, and return a relative path.
+
+    This makes the visualization portable:
+    - You can `scp -r` the visualization dir to your laptop and open `index.html`.
+    - Or serve it on the remote server via `python -m http.server` + SSH port-forwarding.
+    """
+    output_dir = Path(output_dir)
+    asset_dir = output_dir / asset_dir_name
+    asset_dir.mkdir(parents=True, exist_ok=True)
+
+    key = _hash_path(image_path)
+    out_path = asset_dir / f"{key}.jpg"
+    if out_path.exists():
+        return f"{asset_dir_name}/{out_path.name}"
+
+    try:
+        img = Image.open(image_path).convert("RGB")
+        if max(img.size) > max_size:
+            ratio = max_size / max(img.size)
+            new_size = (max(1, int(img.size[0] * ratio)), max(1, int(img.size[1] * ratio)))
+            img = img.resize(new_size, Image.LANCZOS)
+    except Exception:
+        img = Image.new("RGB", (max_size, max_size), (200, 200, 200))
+
+    img.save(out_path, format="JPEG", quality=quality)
+    return f"{asset_dir_name}/{out_path.name}"
 
 
 def _candidate_css_class(idx: int, prediction: int, positive_indices: set[int]) -> str:
@@ -35,6 +74,8 @@ def write_query_html(
     positive_matches: List[Dict[str, Any]],
     threshold_meters: float,
     error: Optional[str] = None,
+    *,
+    max_image_size: int = 512,
 ) -> Path:
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -43,6 +84,23 @@ def write_query_html(
     positive_distance_by_index = {
         int(m["index"]): float(m.get("distance_m", 0.0)) for m in positive_matches if "index" in m
     }
+
+    # Show distances for all candidates to help debug "looks correct but marked wrong" cases.
+    try:
+        from evaluation import get_image_location, calculate_utm_distance  # type: ignore
+    except ModuleNotFoundError:
+        from src.evaluation import get_image_location, calculate_utm_distance  # type: ignore
+
+    query_loc = get_image_location(query_path)
+    distance_by_index: Dict[int, float] = {}
+    if query_loc is not None:
+        for i, cand_path in enumerate(candidate_paths):
+            cand_loc = get_image_location(cand_path)
+            if cand_loc is None:
+                continue
+            distance_by_index[i] = float(calculate_utm_distance(query_loc, cand_loc))
+
+    predicted_distance_m = distance_by_index.get(int(prediction))
 
     query_name = Path(query_path).name
     safe_query_name = html.escape(query_name)
@@ -59,18 +117,20 @@ def write_query_html(
             score_html = f'<div class="score">score: {retrieval_scores[i]:.4f}</div>'
 
         dist_html = ""
-        if i in positive_distance_by_index:
-            dist_html = f'<div class="dist">dist: {positive_distance_by_index[i]:.2f} m</div>'
+        distance_m = positive_distance_by_index.get(i, distance_by_index.get(i))
+        if distance_m is not None:
+            dist_html = f'<div class="dist">dist: {distance_m:.2f} m</div>'
 
         positive_badge = '<span class="badge positive">positive</span>' if i in positive_index_set else ""
         predicted_badge = '<span class="badge predicted">pred</span>' if i == prediction else ""
 
+        candidate_img = _ensure_thumbnail(output_dir, cand_path, max_size=max_image_size)
         candidates_html.append(
             "\n".join(
                 [
                     f'<div class="{css_class}">',
                     f'  <div class="meta"><span class="idx">#{i + 1}</span> <span class="name">{html.escape(cand_name)}</span></div>',
-                    f'  <img src="{_file_uri(cand_path)}" alt="candidate_{i + 1}"/>',
+                    f'  <img src="{html.escape(candidate_img)}" alt="candidate_{i + 1}"/>',
                     f'  <div class="badges">',
                     f"    {positive_badge}",
                     f"    {predicted_badge}",
@@ -86,6 +146,7 @@ def write_query_html(
     if error:
         error_html = f'<div class="error"><b>VLM error:</b> {html.escape(error)}</div>'
 
+    query_img = _ensure_thumbnail(output_dir, query_path, max_size=max_image_size)
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -134,14 +195,14 @@ def write_query_html(
 
   <div class="meta-block">
     <div><b>query:</b> {safe_query_name}</div>
-    <div><b>top_k:</b> {len(candidate_paths)} &nbsp; <b>prediction:</b> #{prediction + 1} &nbsp; <b>threshold:</b> {threshold_meters:.1f} m &nbsp; <b>positives_in_topk:</b> {len(positive_index_set)}</div>
+    <div><b>top_k:</b> {len(candidate_paths)} &nbsp; <b>prediction:</b> #{prediction + 1} &nbsp; <b>pred_dist:</b> {predicted_distance_m if predicted_distance_m is not None else 'N/A'} m &nbsp; <b>threshold:</b> {threshold_meters:.1f} m &nbsp; <b>positives_in_topk:</b> {len(positive_index_set)}</div>
   </div>
 
   {error_html}
 
   <div class="query">
     <div><b>Query image</b></div>
-    <img src="{_file_uri(query_path)}" alt="query" />
+    <img src="{html.escape(query_img)}" alt="query" />
   </div>
 
   <div class="legend">

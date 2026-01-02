@@ -122,11 +122,18 @@ def extract_sampled_database_features(config_path, sample_size=50000, seed=42):
 
 
 if __name__ == "__main__":
+    from logging_utils import setup_stdout_logging
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="/data/mdl/baseline/configs/config.yaml")
     parser.add_argument("--sample_size", type=int, default=50000,
                         help="Number of images to sample from database")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for sampling")
     args = parser.parse_args()
+
+    log_dir = Path(__file__).resolve().parents[1] / "logs"
+    run_log = setup_stdout_logging(
+        log_dir=log_dir, run_name=f"extract_sampled_features_{args.sample_size}_seed{args.seed}"
+    )
+    print(f"Logging to: {run_log.path}")
 
     extract_sampled_database_features(args.config, args.sample_size, args.seed)

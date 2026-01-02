@@ -155,10 +155,15 @@ def extract_query_features(config):
 
 if __name__ == "__main__":
     import argparse
+    from logging_utils import setup_stdout_logging
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="/data/mdl/baseline/configs/config.yaml")
     parser.add_argument("--type", choices=["database", "query", "all"], default="all")
     args = parser.parse_args()
+
+    log_dir = Path(__file__).resolve().parents[1] / "logs"
+    run_log = setup_stdout_logging(log_dir=log_dir, run_name=f"feature_extractor_{args.type}")
+    print(f"Logging to: {run_log.path}")
 
     if args.type in ["query", "all"]:
         extract_query_features(args.config)
